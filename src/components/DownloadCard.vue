@@ -3,47 +3,72 @@
     <div class="card-overlay">
       <h1>Antigravity</h1>
       <div class="download-btns">
-        <a class="download-btn download-btn-primary" href="#">Download for Apple Silicon</a>
-        <a class="download-btn download-btn-secondary" href="#">Download for Intel</a>
+        <a class="download-btn download-btn-primary" href="#" @click.prevent="emit('toggle-theme')">Download for Apple Silicon</a>
+        <a class="download-btn download-btn-secondary" href="#" @click.prevent="emit('toggle-theme')">Download for Intel</a>
       </div>
     </div>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import * as THREE from 'three'
 import { noiseGLSL } from '../composables/useNoiseGLSL.js'
 
 const SIZE = 256
-// antigravity.google renders two instances of the same swarm. The homepage hero uses:
-// data-ring-width="0.006" data-ring-width2="0.107" data-ring-displacement="0.62"
-// data-density="230" data-particles-scale="0.59" — a wide halo torus with one razor-thin
-// bright ring. The lower dark section uses 0.15 / 0.05 / 0.23 / 220 / 0.65, which is what
-// produced the concentric-ring jellyfish look here. We take the hero's shape params and
-// keep the dark section's colour palette (this card is black).
-const CONFIG = {
-  // the reference ships two instances: the light section uses 0.006/0.107/0.62/230/0.59, the dark
-  // section (this card) uses the set below. the pair that matters most is ringWidth2 — it is the
-  // sharp bright ring — and the displacement, which is the pull toward the ring centre.
-  density: 220,
-  // the reference runs z=3.1 on a 1350x724 card; ours is 1600x960, and with a fixed fov a taller
-  // card makes the bell comparatively bigger. 3.7 restores the reference's own proportions:
-  // bell ~48% of the card width at rest, drifting out towards 60-80% on the breath.
-  cameraZoom: 3.7,
-  ringWidth: 0.15,
-  ringWidth2: 0.05,
-  ringDisplacement: 0.23,
-  particlesScale: 0.65,
-  // three tones, as the reference has; the third one is the reference's black, swapped for the
-  // second blue because pure black dots over a black card read as holes punched in the bell
-  colors: ['#7189ff', '#3074f9', '#3074f9'],
-  // the reference's field is uniform over the whole plane; this keeps the dust that is not part
-  // of the formation off the card
-  cullInner: 1.3,
-  cullOuter: 1.6,
+// antigravity.google renders two instances of the same swarm, and the card below swaps between
+// them. The light one is the homepage hero: 0.006 / 0.107 / 0.62 / 230 / 0.59 in
+// #2c64ed / #f84242 / #ffcf03 on white at z=3.1 — a wide field that reaches the card edges. The
+// dark one is the lower section: 0.15 / 0.05 / 0.23 / 220 / 0.65 in blues on black, a compact bell.
+const THEMES = {
+  light: {
+    // the pair that matters most is ringWidth2 — it is the sharp bright ring — and the
+    // displacement, which is the pull toward the ring centre
+    density: 230,
+    // the reference's hero card is 1600x1000 and ours is 1600x960, close enough to keep its own z
+    cameraZoom: 3.1,
+    ringWidth: 0.006,
+    ringWidth2: 0.107,
+    ringDisplacement: 0.62,
+    particlesScale: 0.59,
+    // blue core -> red -> yellow, as the light instance ships
+    colors: ['#2c64ed', '#f84242', '#ffcf03'],
+    // 1: the reference dims each dot by its own velocity on white
+    colorScheme: 1,
+    background: 0xffffff,
+    // the light field is uniform over the whole plane and reaches the card edges, so the gate sits
+    // far enough out to keep it: fade only near the corners rather than cutting a disc
+    cullInner: 2.8,
+    cullOuter: 3.6,
+  },
+  dark: {
+    density: 220,
+    // a fixed fov makes a taller card render a bigger formation, so 3.7 restores the reference's
+    // proportions on our 1600x960 card (its own dark card is 1350x724)
+    cameraZoom: 3.7,
+    ringWidth: 0.15,
+    ringWidth2: 0.05,
+    ringDisplacement: 0.23,
+    particlesScale: 0.65,
+    // the reference's third tone is black; ours is the second blue because black dots over a black
+    // card read as holes punched in the bell
+    colors: ['#7189ff', '#3074f9', '#3074f9'],
+    // 0: the dark section keeps every dot at full brightness
+    colorScheme: 0,
+    background: 0x000000,
+    // the dark field is uniform too; this keeps the dust that is not part of the formation off the
+    // card
+    cullInner: 1.3,
+    cullOuter: 1.6,
+  },
 }
+let CFG = THEMES.light
 const PI = Math.PI
+
+const props = defineProps({
+  theme: { type: String, default: 'light' },
+})
+const emit = defineEmits(['toggle-theme'])
 
 const cardRef = ref(null)
 
@@ -215,7 +240,7 @@ const simFragShader = `
 const renderVertShader = `
   precision highp float;
   uniform sampler2D uPosition;
-  uniform float uParticleScale, uPixelRatio, uBellRadius;
+  uniform float uParticleScale, uPixelRatio, uBellRadius, uCullInner, uCullOuter;
   uniform vec2 uRingPos;
   varying float vVelocity, vScale, vGate;
   varying vec2 vLocalPos;
@@ -230,7 +255,7 @@ const renderVertShader = `
 
     // keep the formation only: fade the uniform far field out around the bell
     float d = distance(pos.xy, uRingPos);
-    vGate = 1. - smoothstep(uBellRadius * ${CONFIG.cullInner.toFixed(2)}, uBellRadius * ${CONFIG.cullOuter.toFixed(2)}, d);
+    vGate = 1. - smoothstep(uBellRadius * uCullInner, uBellRadius * uCullOuter, d);
 
     // point size comes from surface intensity alone — no floor, no per-edge boost
     gl_PointSize = (vScale * 7.) * (uPixelRatio * 0.5) * uParticleScale;
@@ -303,10 +328,12 @@ function initGPU() {
   card.prepend(renderer.domElement)
 
   camera = new THREE.PerspectiveCamera(40, cardW / cardH, 0.1, 1000)
-  camera.position.z = CONFIG.cameraZoom
+  camera.position.z = CFG.cameraZoom
 
   scene = new THREE.Scene()
-  scene.background = null
+  // the light instance draws on white, the dark one on black, exactly as the reference sets
+  // scene.background from its theme
+  scene.background = new THREE.Color(CFG.background)
   clock = new THREE.Clock()
 
   raycastPlane = new THREE.Mesh(
@@ -335,9 +362,9 @@ function initGPU() {
       uTime: { value: 0 },
       uDeltaTime: { value: 0 },
       uRingRadius: { value: 0.175 },
-      uRingWidth: { value: CONFIG.ringWidth },
-      uRingWidth2: { value: CONFIG.ringWidth2 },
-      uRingDisplacement: { value: CONFIG.ringDisplacement },
+      uRingWidth: { value: CFG.ringWidth },
+      uRingWidth2: { value: CFG.ringWidth2 },
+      uRingDisplacement: { value: CFG.ringDisplacement },
     },
     vertexShader: `void main(){ gl_Position = vec4(position, 1.0); }`,
     fragmentShader: simFragShader,
@@ -366,13 +393,17 @@ function initGPU() {
     uniforms: {
       uPosition: { value: posTex },
       uTime: { value: 0 },
-      uColor1: { value: new THREE.Color(CONFIG.colors[0]) },
-      uColor2: { value: new THREE.Color(CONFIG.colors[1]) },
-      uColor3: { value: new THREE.Color(CONFIG.colors[2]) },
+      uColor1: { value: new THREE.Color(CFG.colors[0]) },
+      uColor2: { value: new THREE.Color(CFG.colors[1]) },
+      uColor3: { value: new THREE.Color(CFG.colors[2]) },
       uAlpha: { value: 1 },
       uRingPos: { value: new THREE.Vector2(0, 0) },
       uBellRadius: { value: 0.175 },
-      uColorScheme: { value: 0 },
+      // 1 for the light instance: the reference dims each dot by its own velocity on white,
+      // 0 on the dark section where the dots stay at full brightness
+      uColorScheme: { value: CFG.colorScheme },
+      uCullInner: { value: CFG.cullInner },
+      uCullOuter: { value: CFG.cullOuter },
       uParticleScale: { value: 1 },
       uPixelRatio: { value: renderer.getPixelRatio() },
     },
@@ -417,7 +448,7 @@ function resize(entry) {
   if (renderMaterial) {
     renderMaterial.uniforms.uPixelRatio.value = dpr
     // same formula as the reference: CSS width / 2000 * particlesScale
-    renderMaterial.uniforms.uParticleScale.value = cardW / 2000 * CONFIG.particlesScale
+    renderMaterial.uniforms.uParticleScale.value = cardW / 2000 * CFG.particlesScale
   }
 }
 
@@ -428,8 +459,8 @@ function dprChanged() {
 }
 
 function buildParticles() {
-  const minD = linearMap(CONFIG.density, 0, 300, 10, 2)
-  const maxD = linearMap(CONFIG.density, 0, 300, 11, 3)
+  const minD = linearMap(CFG.density, 0, 300, 10, 2)
+  const maxD = linearMap(CFG.density, 0, 300, 11, 3)
   const base = poissonDiskFixed([500, 500], minD, maxD, 20)
   pointsData = []
   // full square field: the bell silhouette comes from the brightness falloff, not from a crop
@@ -443,6 +474,7 @@ function buildParticles() {
 }
 
 function updateMouse(clientX, clientY) {
+  if (!renderer) return
   const rect = renderer.domElement.getBoundingClientRect()
   mouseNDC.x = ((clientX - rect.left) / rect.width) * 2 - 1
   mouseNDC.y = -((clientY - rect.top) / rect.height) * 2 + 1
@@ -461,7 +493,7 @@ function checkHover() {
 
 function animate() {
   animId = requestAnimationFrame(animate)
-  if (!mesh) return
+  if (!mesh || !renderer) return
   const time = clock.getElapsedTime()
   checkHover()
   if (dprChanged()) resize()
@@ -508,12 +540,47 @@ function onMouseLeave() {
   mouseIsOver = false
 }
 
+function teardownScene() {
+  if (mesh) { mesh.geometry.dispose(); renderMaterial.dispose() }
+  if (simQuad) simQuad.geometry.dispose()
+  if (simMaterial) simMaterial.dispose()
+  if (raycastPlane) {
+    raycastPlane.geometry.dispose()
+    raycastPlane.material.dispose()
+  }
+  if (posTex) posTex.dispose()
+  if (rt1) rt1.dispose()
+  if (rt2) rt2.dispose()
+  if (renderer) {
+    if (renderer.domElement.parentNode) renderer.domElement.parentNode.removeChild(renderer.domElement)
+    renderer.dispose()
+  }
+  renderer = camera = scene = clock = null
+  mesh = simQuad = simMaterial = renderMaterial = raycastPlane = null
+  posTex = rt1 = rt2 = null
+  everRendered = false
+  smoothRingPos.set(0, 0)
+  ringTarget.set(0, 0)
+}
+
+// the two instances differ in more than colour — density, ring params, zoom, sprite size all
+// change — so a theme switch rebuilds the pipeline rather than just recolouring it
+function applyTheme() {
+  CFG = THEMES[props.theme] || THEMES.light
+  if (!renderer) return
+  teardownScene()
+  buildParticles()
+}
+
+watch(() => props.theme, applyTheme)
+
 function start() {
   // a cold load can still be mid-layout on the first frame — wait until the card has a size
   if (!measureCard()) {
     mountRaf = requestAnimationFrame(start)
     return
   }
+  CFG = THEMES[props.theme] || THEMES.light
   buildParticles()
   animate()
   resizeObserver = new ResizeObserver(entries => resize(entries[0]))
@@ -538,22 +605,6 @@ onBeforeUnmount(() => {
     card.removeEventListener('mousemove', onMouseMove)
     card.removeEventListener('mouseleave', onMouseLeave)
   }
-  if (mesh) {
-    mesh.geometry.dispose()
-    renderMaterial.dispose()
-  }
-  if (simQuad) simQuad.geometry.dispose()
-  if (simMaterial) simMaterial.dispose()
-  if (raycastPlane) {
-    raycastPlane.geometry.dispose()
-    raycastPlane.material.dispose()
-  }
-  if (posTex) posTex.dispose()
-  if (rt1) rt1.dispose()
-  if (rt2) rt2.dispose()
-  if (renderer) {
-    if (renderer.domElement.parentNode) renderer.domElement.parentNode.removeChild(renderer.domElement)
-    renderer.dispose()
-  }
+  teardownScene()
 })
 </script>
